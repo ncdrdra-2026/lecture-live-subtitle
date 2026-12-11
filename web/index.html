@@ -1,0 +1,362 @@
+<!DOCTYPE html>
+<html lang="zh-Hant">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Lecture Live Subtitle — 線上講課簡報即時翻譯字幕</title>
+  <link rel="preconnect" href="https://fonts.googleapis.com" />
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+  <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&family=Noto+Sans+TC:wght@400;500;700&display=swap" rel="stylesheet" />
+  <link rel="stylesheet" href="./styles/main.css" />
+  <!-- PDF.js (UMD 穩定跨瀏覽器載入) & JSZip (前端解析 PPTX XML) -->
+  <script src="https://cdnjs.cloudflare.com/ajax/libs/pdf.js/3.11.174/pdf.min.js" defer></script>
+  <script src="https://cdnjs.cloudflare.com/ajax/libs/jszip/3.10.1/jszip.min.js" defer></script>
+</head>
+<body>
+  <div id="app" class="app-shell">
+    <!-- 頂部工具列 -->
+    <header id="topbar" class="topbar">
+      <div class="topbar-group topbar-left">
+        <div class="brand">
+          <span class="brand-icon" aria-hidden="true">CC</span>
+          <span class="brand-title">Lecture Live Subtitle</span>
+        </div>
+
+        <label class="btn btn-secondary btn-sm file-trigger" title="上傳 PDF、圖片集，或拖入 PPTX 抽取專有名詞">
+          <span>＋ 上傳簡報</span>
+          <input id="slideFileInput" type="file" accept=".pdf,.pptx,image/png,image/jpeg,image/webp" multiple hidden />
+        </label>
+
+        <div id="deckBadge" class="deck-badge hidden" title="目前載入簡報">
+          <span id="deckName" class="deck-name">未載入簡報</span>
+          <span id="pageIndicator" class="page-indicator">0 / 0</span>
+        </div>
+      </div>
+
+      <div class="topbar-group topbar-center">
+        <div class="lang-bar">
+          <select id="sourceLangSelect" class="select-sm" title="講者語言">
+            <option value="auto">自動偵測</option>
+            <option value="zh-TW" selected>繁體中文</option>
+            <option value="en-US">English</option>
+            <option value="ja-JP">日本語</option>
+            <option value="ko-KR">한국어</option>
+          </select>
+          <button id="swapLangBtn" class="btn-icon" title="互換來源與目標語言" aria-label="互換語言">⇄</button>
+          <select id="targetLangSelect" class="select-sm" title="字幕翻譯目標語言">
+            <option value="English" selected>English</option>
+            <option value="Traditional Chinese (Taiwan)">繁體中文（臺灣）</option>
+            <option value="Japanese">日本語</option>
+            <option value="Korean">한국어</option>
+            <option value="Vietnamese">Tiếng Việt</option>
+            <option value="Thai">ภาษาไทย</option>
+            <option value="Spanish">Español</option>
+          </select>
+        </div>
+
+        <select id="engineModeSelect" class="select-sm" title="選擇即時語音翻譯引擎">
+          <option value="chunk" selected>Flash 切段（推薦）</option>
+          <option value="live">Live 串流（Beta）</option>
+        </select>
+      </div>
+
+      <div class="topbar-group topbar-right">
+        <div class="mic-control">
+          <button id="toggleLiveBtn" class="btn btn-primary btn-sm">
+            <span id="liveDot" class="status-dot"></span>
+            <span id="toggleLiveLabel">開始即時翻譯</span>
+          </button>
+          <div class="vu-meter" title="麥克風收音音量">
+            <div id="vuBar" class="vu-bar"></div>
+          </div>
+        </div>
+
+        <button id="popoutBtn" class="btn btn-ghost btn-sm" title="開啟獨立字幕視窗（雙螢幕 / OBS / Zoom 用）">
+          ⤢ 獨立字幕
+        </button>
+
+        <button id="toggleDrawerBtn" class="btn btn-ghost btn-sm" title="開關右側面板（縮圖 / 術語語境 / 逐字稿）">
+          ☰ 面板
+        </button>
+
+        <button id="settingsBtn" class="btn btn-ghost btn-sm" title="API Key 與進階設定">
+          ⚙ 設定
+        </button>
+
+        <button id="fullscreenBtn" class="btn btn-ghost btn-sm" title="全螢幕放映 (F)">
+          ⛶
+        </button>
+      </div>
+    </header>
+
+    <!-- 主內容區 -->
+    <main class="workspace">
+      <!-- 左側主舞台：簡報區 + 底部字幕區 -->
+      <section id="stageSection" class="stage-section">
+        <!-- 簡報畫面區 -->
+        <div id="slideStage" class="slide-stage" tabindex="0">
+          <!-- 空狀態拖放區 -->
+          <div id="emptyDropzone" class="empty-dropzone">
+            <div class="dropzone-card">
+              <div class="dropzone-icon">📊</div>
+              <h1>上傳簡報，開始即時雙語翻譯講課</h1>
+              <p class="dropzone-desc">
+                支援拖放 <strong>PDF</strong>、<strong>圖片集（PNG/JPG）</strong> 直接放映；<br />
+                亦可拖入 <strong>PPTX</strong> 自動抽取每頁文字與講者備忘錄作為 AI 翻譯專有名詞語境。
+              </p>
+              <div class="dropzone-actions">
+                <label class="btn btn-primary">
+                  選擇簡報檔案
+                  <input id="dropzoneFileInput" type="file" accept=".pdf,.pptx,image/png,image/jpeg,image/webp" multiple hidden />
+                </label>
+                <button id="loadDemoDeckBtn" class="btn btn-secondary">
+                  載入互動範例簡報
+                </button>
+                <button id="subtitleOnlyModeBtn" class="btn btn-ghost">
+                  不載入簡報，純字幕模式
+                </button>
+              </div>
+              <p class="dropzone-hint">
+                提示：所有簡報皆在瀏覽器本機處理，不會上傳至任何第三方伺服器。
+              </p>
+            </div>
+          </div>
+
+          <!-- 簡報渲染畫布 / 圖片 -->
+          <div id="slideViewport" class="slide-viewport hidden">
+            <canvas id="pdfCanvas" class="slide-canvas hidden"></canvas>
+            <img id="imageSlide" class="slide-image hidden" alt="簡報畫面" />
+            <div id="demoSlideCard" class="demo-slide-card hidden"></div>
+
+            <!-- 左右翻頁覆蓋按鈕 -->
+            <button id="prevSlideBtn" class="nav-arrow nav-prev" title="上一頁 (←)" aria-label="上一頁">‹</button>
+            <button id="nextSlideBtn" class="nav-arrow nav-next" title="下一頁 (→ / Space)" aria-label="下一頁">›</button>
+
+            <!-- 狀態提示條 -->
+            <div id="slideOverlayInfo" class="slide-overlay-info">
+              <span id="overlayPageText">1 / 1</span>
+              <span id="contextSyncBadge" class="context-badge">語境同步中</span>
+            </div>
+          </div>
+
+          <!-- 拖曳遮罩 -->
+          <div id="dragOverlay" class="drag-overlay hidden">
+            <div class="drag-overlay-box">放開即可載入簡報（PDF / 圖片 / PPTX 語境）</div>
+          </div>
+        </div>
+
+        <!-- 可拖曳分隔條 -->
+        <div id="subtitleResizer" class="subtitle-resizer" title="上下拖曳調整字幕區高度"></div>
+
+        <!-- 底部即時雙語字幕條 -->
+        <div id="subtitleDock" class="subtitle-dock">
+          <div class="subtitle-toolbar">
+            <div class="subtitle-status">
+              <span id="engineStatusText" class="status-pill status-idle">待機中</span>
+              <span id="interimIndicator" class="interim-tag hidden">收音辨識中…</span>
+            </div>
+            <div class="subtitle-controls">
+              <select id="displayModeSelect" class="select-xs" title="字幕顯示模式">
+                <option value="bilingual-trans-first" selected>譯文優先（雙語）</option>
+                <option value="bilingual-src-first">原文優先（雙語）</option>
+                <option value="translation-only">僅顯示譯文</option>
+                <option value="source-only">僅顯示原文</option>
+              </select>
+              <button id="fontSmallerBtn" class="btn-mini" title="縮小字幕">A-</button>
+              <span id="fontSizeLabel" class="font-size-label">28px</span>
+              <button id="fontLargerBtn" class="btn-mini" title="放大字幕">A+</button>
+              <button id="highContrastBtn" class="btn-mini" title="切換高對比黃字模式">高對比</button>
+              <button id="clearSubtitlesBtn" class="btn-mini" title="清空目前字幕畫面">清空畫面</button>
+            </div>
+          </div>
+
+          <div id="subtitleDisplay" class="subtitle-display" style="--sub-size: 28px;">
+            <div id="prevSubtitleBlock" class="subtitle-block subtitle-prev"></div>
+            <div id="activeSubtitleBlock" class="subtitle-block subtitle-active">
+              <div class="sub-primary sub-placeholder">
+                點擊右上角「設定」填入 Gemini API Key 後，按下「開始即時翻譯」即可產生雙語字幕。
+              </div>
+              <div class="sub-secondary">
+                Ready for live bilingual lecture translation. Context from your slides will automatically improve technical accuracy.
+              </div>
+            </div>
+          </div>
+        </div>
+      </section>
+
+      <!-- 右側可收合抽屜面板 -->
+      <aside id="sideDrawer" class="side-drawer">
+        <div class="drawer-tabs">
+          <button class="drawer-tab active" data-tab="slides">縮圖</button>
+          <button class="drawer-tab" data-tab="context">語境術語</button>
+          <button class="drawer-tab" data-tab="transcript">逐字稿</button>
+        </div>
+
+        <!-- Tab 1: 簡報縮圖 -->
+        <div id="tab-slides" class="drawer-pane active">
+          <div class="pane-header">
+            <span>簡報頁覽</span>
+            <button id="clearDeckBtn" class="btn-link">清除簡報</button>
+          </div>
+          <div id="thumbnailList" class="thumbnail-list">
+            <div class="empty-pane-hint">尚未載入簡報頁面</div>
+          </div>
+        </div>
+
+        <!-- Tab 2: 簡報語境與術語表 -->
+        <div id="tab-context" class="drawer-pane">
+          <div class="pane-header">
+            <span>當頁翻譯語境（自動隨翻頁更新）</span>
+            <label class="btn-link file-trigger">
+              匯入 glossary.json
+              <input id="glossaryFileInput" type="file" accept=".json" hidden />
+            </label>
+          </div>
+
+          <div class="context-section">
+            <label class="field-label">目前投影片文字與備忘錄（自動擷取）</label>
+            <textarea id="currentSlideContext" class="textarea-sm" rows="5" placeholder="載入 PDF 或 PPTX 後，此處會自動顯示當前頁文字，供 AI 精準翻譯專有名詞..."></textarea>
+          </div>
+
+          <div class="context-section">
+            <div class="field-row">
+              <label class="field-label">專有名詞對照表（Glossary，每行一組，例如：NCDR = 國家災害防救科技中心）</label>
+            </div>
+            <textarea id="glossaryInput" class="textarea-sm" rows="7" placeholder="例如：&#10;RAG = 檢索增強生成&#10;LLM = 大型語言模型&#10;Antigravity = Antigravity"></textarea>
+          </div>
+
+          <div class="context-section">
+            <label class="field-label">補充領域主題（Domain Prompt）</label>
+            <input id="domainHintInput" type="text" class="input-sm" placeholder="例如：氣象防災簡報、AI 軟體架構課程、生醫研究發表" />
+          </div>
+
+          <div class="context-actions">
+            <button id="exportGlossaryBtn" class="btn btn-secondary btn-sm">匯出目前術語 JSON</button>
+            <label class="btn btn-ghost btn-sm file-trigger" title="只上傳 PPTX 抽取講者備忘錄與文字作為語境">
+              ＋ 附加 PPTX 語境
+              <input id="pptxContextInput" type="file" accept=".pptx" hidden />
+            </label>
+          </div>
+        </div>
+
+        <!-- Tab 3: 即時逐字稿紀錄與匯出 -->
+        <div id="tab-transcript" class="drawer-pane">
+          <div class="pane-header">
+            <span id="transcriptCount">共 0 句紀錄</span>
+            <div class="export-group">
+              <button id="exportSrtBtn" class="btn-mini" title="匯出雙語 SRT 字幕檔">.SRT</button>
+              <button id="exportMdBtn" class="btn-mini" title="匯出 Markdown 雙語講義">.MD</button>
+              <button id="exportJsonBtn" class="btn-mini" title="匯出原始 JSON（供 Skill 整理筆記）">.JSON</button>
+              <button id="clearHistoryBtn" class="btn-mini btn-danger-text" title="清空所有紀錄">清除</button>
+            </div>
+          </div>
+          <div id="transcriptList" class="transcript-list">
+            <div class="empty-pane-hint">開始即時翻譯後，所有語句與簡報頁碼對照會即時記錄於此。</div>
+          </div>
+        </div>
+      </aside>
+    </main>
+  </div>
+
+  <!-- 設定視窗 Modal -->
+  <div id="settingsModal" class="modal-backdrop hidden" role="dialog" aria-modal="true" aria-labelledby="settingsModalTitle">
+    <div class="modal-card">
+      <div class="modal-header">
+        <h2 id="settingsModalTitle">系統與 Gemini API 設定</h2>
+        <button id="closeSettingsBtn" class="btn-icon" aria-label="關閉">✕</button>
+      </div>
+
+      <div class="modal-body">
+        <div class="form-group">
+          <label class="field-label" for="apiKeyInput">Gemini API Key（僅存於此電腦瀏覽器 localStorage）</label>
+          <div class="input-with-actions">
+            <input id="apiKeyInput" type="password" class="input-md" placeholder="貼上 AIzaSy... 開頭的 Gemini API Key" autocomplete="off" />
+            <button id="toggleApiKeyVisBtn" class="btn btn-ghost btn-sm" type="button">顯示</button>
+            <button id="testApiBtn" class="btn btn-secondary btn-sm" type="button">偵測模型</button>
+          </div>
+          <div id="apiTestResult" class="field-hint">
+            尚未測試連線。前往 <a href="https://aistudio.google.com/apikey" target="_blank" rel="noopener">Google AI Studio</a> 可免費申請 API Key。
+          </div>
+        </div>
+
+        <div class="form-grid-2">
+          <div class="form-group">
+            <label class="field-label" for="flashModelInput">Flash 切段翻譯模型</label>
+            <input id="flashModelInput" list="flashModelList" class="input-md" value="gemini-2.5-flash" />
+            <datalist id="flashModelList">
+              <option value="gemini-2.5-flash"></option>
+              <option value="gemini-2.5-flash-lite"></option>
+              <option value="gemini-2.0-flash"></option>
+            </datalist>
+          </div>
+
+          <div class="form-group">
+            <label class="field-label" for="liveModelInput">Gemini Live 串流模型</label>
+            <input id="liveModelInput" list="liveModelList" class="input-md" value="gemini-2.5-flash-native-audio-preview-12-2025" />
+            <datalist id="liveModelList">
+              <option value="gemini-2.5-flash-native-audio-preview-12-2025"></option>
+              <option value="gemini-2.5-flash-native-audio-preview-09-2025"></option>
+              <option value="gemini-2.0-flash-live-001"></option>
+            </datalist>
+          </div>
+        </div>
+
+        <div class="form-grid-2">
+          <div class="form-group">
+            <label class="field-label" for="micDeviceSelect">麥克風裝置</label>
+            <select id="micDeviceSelect" class="input-md">
+              <option value="">系統預設麥克風</option>
+            </select>
+          </div>
+
+          <div class="form-group">
+            <label class="field-label" for="vadSilenceRange">
+              語句停頓切段時間：<span id="vadSilenceVal">750</span> ms
+            </label>
+            <input id="vadSilenceRange" type="range" min="400" max="1800" step="50" value="750" />
+            <div class="field-hint">較短＝字幕出更快；較長＝語意更完整。</div>
+          </div>
+        </div>
+
+        <div class="form-group checkbox-row">
+          <label class="checkbox-label">
+            <input id="useWebSpeechDraftCheckbox" type="checkbox" checked />
+            <span>在 Flash 切段模式下，同時啟用瀏覽器 Web Speech API 顯示「0 延遲說話草稿」</span>
+          </label>
+        </div>
+
+        <div class="form-group checkbox-row">
+          <label class="checkbox-label">
+            <input id="autoInjectContextCheckbox" type="checkbox" checked />
+            <span>翻頁時自動注入當前投影片文字與術語表作為翻譯語境</span>
+          </label>
+        </div>
+
+        <div class="settings-divider"></div>
+
+        <div class="form-group">
+          <label class="field-label">換電腦快速遷移 / 公用電腦安全清除</label>
+          <div class="btn-row">
+            <button id="exportConfigBtn" class="btn btn-secondary btn-sm" type="button">匯出偏好設定 JSON（不含 Key）</button>
+            <label class="btn btn-secondary btn-sm file-trigger">
+              匯入偏好設定 JSON
+              <input id="importConfigInput" type="file" accept=".json" hidden />
+            </label>
+            <button id="wipeApiKeyBtn" class="btn btn-danger btn-sm" type="button">公用電腦：立即清除 API Key</button>
+          </div>
+        </div>
+      </div>
+
+      <div class="modal-footer">
+        <span class="shortcut-note">快捷鍵：← / → 翻頁・F 全螢幕・M 開始/暫停收音</span>
+        <button id="saveSettingsBtn" class="btn btn-primary">儲存設定</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- Toast 通知容器 -->
+  <div id="toastContainer" class="toast-container" aria-live="polite"></div>
+
+  <script type="module" src="./js/app.js"></script>
+</body>
+</html>

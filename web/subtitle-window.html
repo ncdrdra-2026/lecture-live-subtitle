@@ -1,0 +1,189 @@
+<!DOCTYPE html>
+<html lang="zh-Hant">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>獨立字幕視窗 — Lecture Live Subtitle</title>
+  <link rel="preconnect" href="https://fonts.googleapis.com" />
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+  <link href="https://fonts.googleapis.com/css2?family=Inter:wght@500;700&family=Noto+Sans+TC:wght@500;700&display=swap" rel="stylesheet" />
+  <style>
+    :root {
+      --bg: #080b12;
+      --primary: #ffffff;
+      --secondary: #9fb3c8;
+      --sub-size: 36px;
+    }
+    * { box-sizing: border-box; margin: 0; padding: 0; }
+    body {
+      background: var(--bg);
+      color: var(--primary);
+      font-family: "Noto Sans TC", "Inter", system-ui, sans-serif;
+      height: 100vh;
+      display: flex;
+      flex-direction: column;
+      overflow: hidden;
+      user-select: none;
+    }
+    body.theme-chroma {
+      background: #00ff00;
+    }
+    body.theme-chroma .stage {
+      text-shadow: 0 3px 10px rgba(0, 0, 0, 0.95), 0 0 4px rgba(0, 0, 0, 0.95);
+    }
+    body.theme-contrast {
+      background: #000000;
+      --primary: #ffe600;
+      --secondary: #ffffff;
+    }
+    .bar {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      padding: 8px 14px;
+      background: rgba(15, 23, 42, 0.85);
+      border-bottom: 1px solid rgba(255, 255, 255, 0.08);
+      font-size: 13px;
+      transition: opacity 0.25s;
+    }
+    body.clean-mode .bar { opacity: 0; pointer-events: none; }
+    body.clean-mode:hover .bar { opacity: 1; pointer-events: auto; }
+    .controls { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; }
+    button, select {
+      background: rgba(255, 255, 255, 0.1);
+      color: #f1f5f9;
+      border: 1px solid rgba(255, 255, 255, 0.18);
+      border-radius: 6px;
+      padding: 4px 10px;
+      font-size: 12px;
+      cursor: pointer;
+    }
+    button:hover { background: rgba(255, 255, 255, 0.18); }
+    .status-dot {
+      display: inline-block;
+      width: 8px; height: 8px;
+      border-radius: 50%;
+      background: #22c55e;
+      margin-right: 6px;
+    }
+    .stage {
+      flex: 1;
+      display: flex;
+      flex-direction: column;
+      justify-content: flex-end;
+      padding: 20px 36px 28px;
+      gap: 14px;
+      text-align: center;
+    }
+    .prev-block {
+      opacity: 0.45;
+      font-size: calc(var(--sub-size) * 0.65);
+      line-height: 1.35;
+    }
+    .active-primary {
+      font-size: var(--sub-size);
+      font-weight: 700;
+      line-height: 1.35;
+      color: var(--primary);
+      word-break: break-word;
+    }
+    .active-secondary {
+      font-size: calc(var(--sub-size) * 0.62);
+      font-weight: 500;
+      line-height: 1.4;
+      color: var(--secondary);
+      margin-top: 6px;
+      word-break: break-word;
+    }
+    .interim {
+      font-style: italic;
+      opacity: 0.78;
+    }
+  </style>
+</head>
+<body class="clean-mode">
+  <div class="bar">
+    <div><span class="status-dot"></span><span id="syncStatus">已連線主視窗（BroadcastChannel）</span></div>
+    <div class="controls">
+      <select id="themeSelect" title="背景主題">
+        <option value="dark">深黑背景</option>
+        <option value="contrast">高對比黑底黃字</option>
+        <option value="chroma">綠幕去背（OBS / Zoom）</option>
+      </select>
+      <button id="smallerBtn">A-</button>
+      <span id="sizeText">36px</span>
+      <button id="largerBtn">A+</button>
+      <button id="alignBtn">置中 / 靠左</button>
+    </div>
+  </div>
+
+  <div id="stage" class="stage">
+    <div id="prevBlock" class="prev-block"></div>
+    <div>
+      <div id="activePrimary" class="active-primary">等待主視窗同步即時翻譯字幕…</div>
+      <div id="activeSecondary" class="active-secondary">Waiting for live subtitle stream from presenter window...</div>
+    </div>
+  </div>
+
+  <script type="module">
+    const CHANNEL_NAME = 'lecture-live-subtitle-channel';
+    const channel = new BroadcastChannel(CHANNEL_NAME);
+
+    const prevBlock = document.getElementById('prevBlock');
+    const activePrimary = document.getElementById('activePrimary');
+    const activeSecondary = document.getElementById('activeSecondary');
+    const syncStatus = document.getElementById('syncStatus');
+    const themeSelect = document.getElementById('themeSelect');
+    const sizeText = document.getElementById('sizeText');
+    const stage = document.getElementById('stage');
+
+    let fontSize = 36;
+    let alignLeft = false;
+
+    function applyFont() {
+      document.documentElement.style.setProperty('--sub-size', `${fontSize}px`);
+      sizeText.textContent = `${fontSize}px`;
+    }
+
+    document.getElementById('smallerBtn').addEventListener('click', () => {
+      fontSize = Math.max(18, fontSize - 4);
+      applyFont();
+    });
+    document.getElementById('largerBtn').addEventListener('click', () => {
+      fontSize = Math.min(72, fontSize + 4);
+      applyFont();
+    });
+    document.getElementById('alignBtn').addEventListener('click', () => {
+      alignLeft = !alignLeft;
+      stage.style.textAlign = alignLeft ? 'left' : 'center';
+    });
+    themeSelect.addEventListener('change', (e) => {
+      document.body.classList.remove('theme-chroma', 'theme-contrast');
+      if (e.target.value === 'chroma') document.body.classList.add('theme-chroma');
+      if (e.target.value === 'contrast') document.body.classList.add('theme-contrast');
+    });
+
+    channel.onmessage = (event) => {
+      const msg = event.data;
+      if (!msg || !msg.type) return;
+
+      if (msg.type === 'SUBTITLE_UPDATE') {
+        prevBlock.textContent = msg.prevText || '';
+        activePrimary.textContent = msg.primary || '';
+        activeSecondary.textContent = msg.secondary || '';
+        activePrimary.classList.toggle('interim', Boolean(msg.isInterim));
+        if (msg.slideLabel) {
+          syncStatus.textContent = `同步中 · ${msg.slideLabel}`;
+        }
+      } else if (msg.type === 'CLEAR') {
+        prevBlock.textContent = '';
+        activePrimary.textContent = '';
+        activeSecondary.textContent = '';
+      }
+    };
+
+    // 主動請求目前狀態
+    channel.postMessage({ type: 'POPOUT_READY' });
+  </script>
+</body>
+</html>

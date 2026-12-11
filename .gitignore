@@ -1,0 +1,21 @@
+# Python
+__pycache__/
+*.py[cod]
+.venv/
+venv/
+
+# OS & Editor
+.DS_Store
+Thumbs.db
+.vscode/
+.idea/
+
+# Local secrets & exported lecture artifacts
+.env
+.env.*
+*.key
+glossary.json
+lecture-transcript-*.json
+lecture-notes-*.md
+lecture-subtitles-*.srt
+*.handout.md
