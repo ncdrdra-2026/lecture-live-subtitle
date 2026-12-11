@@ -456,6 +456,33 @@ async function toggleLiveTranslation() {
   }
 }
 
+function formatStartupError(err) {
+  const name = err?.name || '';
+  const msg = err?.message || String(err || '未知錯誤');
+  if (name === 'NotFoundError' || /Requested device not found/i.test(msg)) {
+    return {
+      title: '找不到麥克風裝置',
+      detail: '這台電腦目前沒有偵測到可用的麥克風，請插入耳機麥克風／外接麥克風，或在 Windows 設定中啟用麥克風後重試。',
+    };
+  }
+  if (name === 'NotAllowedError' || name === 'PermissionDeniedError' || /Permission denied/i.test(msg)) {
+    return {
+      title: '麥克風權限被封鎖',
+      detail: '請點擊瀏覽器網址列最左側的「鎖頭／設定圖示」→ 將「麥克風」改為「允許」，再按開始即時翻譯。',
+    };
+  }
+  if (name === 'NotReadableError' || /Could not start audio source/i.test(msg)) {
+    return {
+      title: '麥克風正被其他程式佔用',
+      detail: '請先關閉佔用麥克風的會議或錄音軟體，或在 ⚙ 設定中改選另一個麥克風裝置。',
+    };
+  }
+  return {
+    title: '啟動失敗',
+    detail: msg,
+  };
+}
+
 async function startLiveTranslation() {
   if (!state.apiKey) {
     showToast('請先設定 Gemini API Key 才能開始即時翻譯。', 'error');
@@ -505,9 +532,27 @@ async function startLiveTranslation() {
           }
         },
       });
-      await liveClient.start();
-      state.engine = liveClient;
-    } else if (mode === 'hybrid') {
+      try {
+        await liveClient.start();
+        state.engine = liveClient;
+      } catch (liveErr) {
+        // 若這台電腦網路擋 WebSocket 或帳號暫無 Live 模型，自動降級為 HTTPS 穩定模式不讓講者卡關
+        liveClient.stop();
+        const fallbackMode = HybridSpeechTranslator.isSupported() ? 'hybrid' : 'chunk';
+        console.warn(`Gemini Live 啟動失敗 (${liveErr.message})，自動降級為 ${fallbackMode}`);
+        mode = fallbackMode;
+        state.settings.engineMode = fallbackMode;
+        $('engineModeSelect').value = fallbackMode;
+        persistSettings();
+        showToast(
+          `Gemini Live 在此環境無法連線（${liveErr.message}），已自動切換為「${fallbackMode === 'hybrid' ? '極速雙語' : '原生音訊切段'}」繼續啟動！`,
+          'info',
+          6500
+        );
+      }
+    }
+
+    if (mode === 'hybrid') {
       const hybridEngine = new HybridSpeechTranslator({
         apiKey: state.apiKey,
         model: state.settings.flashModel,
@@ -522,7 +567,7 @@ async function startLiveTranslation() {
       });
       hybridEngine.start();
       state.engine = hybridEngine;
-    } else {
+    } else if (mode === 'chunk') {
       const chunkEngine = new GeminiChunkTranslator({
         apiKey: state.apiKey,
         model: state.settings.flashModel,
@@ -579,8 +624,24 @@ async function startLiveTranslation() {
   } catch (err) {
     console.error('啟動翻譯失敗:', err);
     await stopLiveTranslation(true);
-    subtitleRenderer.setStatus('error', '啟動失敗');
-    showToast(err.message || '無法啟動麥克風或翻譯引擎', 'error', 5500);
+    const diag = formatStartupError(err);
+    subtitleRenderer.setStatus('error', diag.title);
+    // 直接在底部字幕區保留明確診斷說明，避免 Toast 消失後不知道失敗原因
+    const activeBox = $('activeSubtitleBlock');
+    if (activeBox) {
+      activeBox.innerHTML = '';
+      const t = document.createElement('div');
+      t.className = 'sub-primary';
+      t.style.color = '#fca5a5';
+      t.style.fontSize = '20px';
+      t.textContent = `⚠ ${diag.title}`;
+      const d = document.createElement('div');
+      d.className = 'sub-secondary';
+      d.style.color = '#e2e8f0';
+      d.textContent = diag.detail;
+      activeBox.append(t, d);
+    }
+    showToast(`${diag.title}：${diag.detail}`, 'error', 7500);
   } finally {
     btn.disabled = false;
   }

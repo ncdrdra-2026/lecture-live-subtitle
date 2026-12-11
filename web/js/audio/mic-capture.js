@@ -99,10 +99,20 @@ export class MicCapture {
       channelCount: 1,
     };
     if (this.deviceId) {
-      audioConstraints.deviceId = { exact: this.deviceId };
+      audioConstraints.deviceId = { ideal: this.deviceId };
     }
 
-    this.stream = await navigator.mediaDevices.getUserMedia({ audio: audioConstraints });
+    try {
+      this.stream = await navigator.mediaDevices.getUserMedia({ audio: audioConstraints });
+    } catch (err) {
+      // 若指定裝置失效（例如換電腦後舊 deviceId 不存在），自動退回系統預設麥克風重試
+      if (this.deviceId && (err.name === 'OverconstrainedError' || err.name === 'NotFoundError')) {
+        delete audioConstraints.deviceId;
+        this.stream = await navigator.mediaDevices.getUserMedia({ audio: audioConstraints });
+      } else {
+        throw err;
+      }
+    }
     this.audioCtx = new (window.AudioContext || window.webkitAudioContext)();
     if (this.audioCtx.state === 'suspended') {
       await this.audioCtx.resume();
