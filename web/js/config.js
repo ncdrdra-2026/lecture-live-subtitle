@@ -9,7 +9,7 @@ export const DEFAULT_SETTINGS = {
   sourceLang: 'zh-TW',
   targetLang: 'English',
   engineMode: 'chunk', // 'chunk' | 'live'
-  flashModel: 'gemini-2.5-flash',
+  flashModel: 'gemini-3.5-flash-lite',
   liveModel: 'gemini-2.5-flash-native-audio-preview-12-2025',
   micDeviceId: '',
   vadSilenceMs: 750,
@@ -22,12 +22,22 @@ export const DEFAULT_SETTINGS = {
   glossaryText: '',
 };
 
+const DEPRECATED_FLASH_MODELS = new Set([
+  'gemini-2.5-flash',
+  'gemini-2.0-flash',
+  'gemini-1.5-flash',
+]);
+
 export function loadSettings() {
   try {
     const raw = localStorage.getItem(STORAGE_KEY_SETTINGS);
     if (!raw) return { ...DEFAULT_SETTINGS };
     const parsed = JSON.parse(raw);
-    return { ...DEFAULT_SETTINGS, ...parsed };
+    const merged = { ...DEFAULT_SETTINGS, ...parsed };
+    if (DEPRECATED_FLASH_MODELS.has(merged.flashModel)) {
+      merged.flashModel = DEFAULT_SETTINGS.flashModel;
+    }
+    return merged;
   } catch {
     return { ...DEFAULT_SETTINGS };
   }

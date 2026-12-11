@@ -870,7 +870,7 @@ function bindEvents() {
     state.apiKey = $('apiKeyInput').value.trim();
     saveApiKey(state.apiKey);
 
-    state.settings.flashModel = $('flashModelInput').value.trim() || 'gemini-2.5-flash';
+    state.settings.flashModel = $('flashModelInput').value.trim() || 'gemini-3.5-flash-lite';
     state.settings.liveModel = $('liveModelInput').value.trim() || 'gemini-2.5-flash-native-audio-preview-12-2025';
     state.settings.micDeviceId = $('micDeviceSelect').value;
     state.settings.vadSilenceMs = Number($('vadSilenceRange').value) || 750;

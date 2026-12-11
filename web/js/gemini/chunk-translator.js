@@ -24,7 +24,7 @@ export class GeminiChunkTranslator {
     onError,
   }) {
     this.apiKey = apiKey;
-    this.model = model || 'gemini-2.5-flash';
+    this.model = model || 'gemini-3.5-flash-lite';
     this.sourceLang = sourceLang;
     this.targetLang = targetLang;
     this.vadSilenceMs = vadSilenceMs;
@@ -188,7 +188,7 @@ export class GeminiChunkTranslator {
     this.processing = false;
   }
 
-  async _translateAudioSegment(chunks) {
+  async _translateAudioSegment(chunks, allowRetry = true) {
     const wavBase64 = encodePcmChunksToWavBase64(chunks, 16000);
     const contextBlock = this.getContextBlock?.() || '';
     const srcHint = this.sourceLang === 'auto'
@@ -254,6 +254,16 @@ export class GeminiChunkTranslator {
         if (errData?.error?.message) msg = errData.error.message;
       } catch {
         // ignore
+      }
+      // 若模型已停用且 Google 回傳推薦新模型，自動切換並立即重試一次
+      if (allowRetry && /no longer available|not found/i.test(msg)) {
+        const match = msg.match(/use\s+models\/([a-zA-Z0-9._-]+)/i);
+        const suggested = match?.[1] || (modelId !== 'gemini-3.5-flash-lite' ? 'gemini-3.5-flash-lite' : '');
+        if (suggested && suggested !== modelId) {
+          this.model = suggested;
+          this.onStatus?.('busy', `已自動切換至新模型 ${suggested} 重試中…`);
+          return this._translateAudioSegment(chunks, false);
+        }
       }
       throw new Error(`Gemini API 錯誤：${msg}`);
     }

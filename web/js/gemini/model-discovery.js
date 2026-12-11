@@ -53,13 +53,18 @@ export async function discoverGeminiModels(apiKey) {
   return {
     total: models.length,
     flashModels: sortPriority(flashModels, [
-      /^gemini-2\.5-flash$/,
-      /^gemini-2\.5-flash-lite/,
+      /^gemini-3\.5-flash-lite$/i,
+      /^gemini-3\.5-flash$/i,
+      /^gemini-4.*flash/i,
+      /^gemini-3.*flash-lite/i,
       /^gemini-3.*flash/i,
-      /^gemini-2\.0-flash$/,
+      /^gemini-2\.5-flash-lite/i,
+      /flash-lite/i,
       /flash/i,
     ]),
     liveModels: sortPriority(liveModels, [
+      /^gemini-4.*live/i,
+      /^gemini-3.*live/i,
       /native-audio.*12-2025/i,
       /native-audio/i,
       /flash-live/i,
