@@ -878,8 +878,19 @@ function bindEvents() {
     state.settings.autoInjectContext = $('autoInjectContextCheckbox').checked;
     persistSettings();
 
+    // 若引擎正在運作中，即時套用新模型與 API Key（免手動停開）
+    if (state.engine) {
+      state.engine.apiKey = state.apiKey;
+      state.engine.model = state.settings.engineMode === 'live'
+        ? state.settings.liveModel
+        : state.settings.flashModel;
+      if (typeof state.engine.vadSilenceMs === 'number') {
+        state.engine.vadSilenceMs = state.settings.vadSilenceMs;
+      }
+    }
+
     closeSettingsModal();
-    showToast('設定已儲存至本機瀏覽器！', 'success');
+    showToast(`設定已儲存！目前使用模型：${state.settings.flashModel}`, 'success');
   });
 
   $('wipeApiKeyBtn').addEventListener('click', () => {
