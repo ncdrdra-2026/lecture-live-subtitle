@@ -55,8 +55,9 @@
         </div>
 
         <select id="engineModeSelect" class="select-sm" title="選擇即時語音翻譯引擎">
-          <option value="chunk" selected>Flash 切段（推薦）</option>
-          <option value="live">Live 串流（Beta）</option>
+          <option value="live" selected>Gemini Live 即時串流</option>
+          <option value="hybrid">極速雙語（語音+Gemini）</option>
+          <option value="chunk">原生音訊切段（Flash）</option>
         </select>
       </div>
 
@@ -154,6 +155,7 @@
           <div class="subtitle-toolbar">
             <div class="subtitle-status">
               <span id="engineStatusText" class="status-pill status-idle">待機中</span>
+              <span id="latencyBadge" class="interim-tag hidden"></span>
               <span id="interimIndicator" class="interim-tag hidden">收音辨識中…</span>
             </div>
             <div class="subtitle-controls">
@@ -293,12 +295,12 @@
           </div>
 
           <div class="form-group">
-            <label class="field-label" for="liveModelInput">Gemini Live 串流模型</label>
-            <input id="liveModelInput" list="liveModelList" class="input-md" value="gemini-2.5-flash-native-audio-preview-12-2025" />
+            <label class="field-label" for="liveModelInput">Gemini Live 串流模型（會自動偵測帳號可用模型）</label>
+            <input id="liveModelInput" list="liveModelList" class="input-md" value="gemini-3.1-flash-live-preview" placeholder="例如：gemini-3.1-flash-live-preview" />
             <datalist id="liveModelList">
-              <option value="gemini-2.5-flash-native-audio-preview-12-2025"></option>
-              <option value="gemini-3.8-live"></option>
+              <option value="gemini-3.1-flash-live-preview"></option>
               <option value="gemini-4-live"></option>
+              <option value="gemini-2.5-flash-native-audio-preview-12-2025"></option>
             </datalist>
           </div>
         </div>
@@ -312,12 +314,21 @@
           </div>
 
           <div class="form-group">
-            <label class="field-label" for="vadSilenceRange">
-              語句停頓切段時間：<span id="vadSilenceVal">750</span> ms
-            </label>
-            <input id="vadSilenceRange" type="range" min="400" max="1800" step="50" value="750" />
-            <div class="field-hint">較短＝字幕出更快；較長＝語意更完整。</div>
+            <label class="field-label" for="micSensitivitySelect">收音靈敏度（原生音訊模式）</label>
+            <select id="micSensitivitySelect" class="input-md">
+              <option value="high">高靈敏度（筆電內建麥克風 / 輕聲說話）</option>
+              <option value="normal" selected>標準自適應（推薦）</option>
+              <option value="low">強抗噪（冷氣 / 會議室背景音較大）</option>
+            </select>
           </div>
+        </div>
+
+        <div class="form-group">
+          <label class="field-label" for="vadSilenceRange">
+            語句停頓斷句時間：<span id="vadSilenceVal">650</span> ms
+          </label>
+          <input id="vadSilenceRange" type="range" min="400" max="1600" step="50" value="650" />
+          <div class="field-hint">較短＝字幕出更快；較長＝整句語意更完整。</div>
         </div>
 
         <div class="form-group checkbox-row">

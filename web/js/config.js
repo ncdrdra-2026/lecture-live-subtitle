@@ -2,17 +2,19 @@
  * 本機設定與偏好管理（僅存放於瀏覽器 localStorage）
  */
 
-const STORAGE_KEY_SETTINGS = 'lls_settings_v1';
+const STORAGE_KEY_SETTINGS = 'lls_settings_v2';
+const STORAGE_KEY_LEGACY = 'lls_settings_v1';
 const STORAGE_KEY_APIKEY = 'lls_gemini_api_key_v1';
 
 export const DEFAULT_SETTINGS = {
   sourceLang: 'zh-TW',
   targetLang: 'English',
-  engineMode: 'chunk', // 'chunk' | 'live'
+  engineMode: 'live', // 'live' | 'hybrid' | 'chunk'
   flashModel: 'gemini-3.5-flash-lite',
-  liveModel: 'gemini-2.5-flash-native-audio-preview-12-2025',
+  liveModel: 'gemini-3.1-flash-live-preview',
   micDeviceId: '',
-  vadSilenceMs: 750,
+  micSensitivity: 'normal', // 'high' | 'normal' | 'low'
+  vadSilenceMs: 650,
   useWebSpeechDraft: true,
   autoInjectContext: true,
   displayMode: 'bilingual-trans-first',
@@ -31,13 +33,33 @@ const DEPRECATED_FLASH_MODELS = new Set([
 export function loadSettings() {
   try {
     const raw = localStorage.getItem(STORAGE_KEY_SETTINGS);
-    if (!raw) return { ...DEFAULT_SETTINGS };
-    const parsed = JSON.parse(raw);
-    const merged = { ...DEFAULT_SETTINGS, ...parsed };
-    if (DEPRECATED_FLASH_MODELS.has(merged.flashModel)) {
-      merged.flashModel = DEFAULT_SETTINGS.flashModel;
+    if (raw) {
+      const parsed = JSON.parse(raw);
+      const merged = { ...DEFAULT_SETTINGS, ...parsed };
+      if (DEPRECATED_FLASH_MODELS.has(merged.flashModel)) {
+        merged.flashModel = DEFAULT_SETTINGS.flashModel;
+      }
+      return merged;
     }
-    return merged;
+    // 從 v1 舊版設定無痛遷移（保留術語表、語言與字體，但預設引擎升級為 Gemini Live）
+    const legacyRaw = localStorage.getItem(STORAGE_KEY_LEGACY);
+    if (legacyRaw) {
+      const legacy = JSON.parse(legacyRaw);
+      const migrated = {
+        ...DEFAULT_SETTINGS,
+        sourceLang: legacy.sourceLang || DEFAULT_SETTINGS.sourceLang,
+        targetLang: legacy.targetLang || DEFAULT_SETTINGS.targetLang,
+        displayMode: legacy.displayMode || DEFAULT_SETTINGS.displayMode,
+        fontSize: legacy.fontSize || DEFAULT_SETTINGS.fontSize,
+        highContrast: Boolean(legacy.highContrast),
+        domainHint: legacy.domainHint || '',
+        glossaryText: legacy.glossaryText || '',
+        micDeviceId: legacy.micDeviceId || '',
+      };
+      saveSettings(migrated);
+      return migrated;
+    }
+    return { ...DEFAULT_SETTINGS };
   } catch {
     return { ...DEFAULT_SETTINGS };
   }
@@ -81,11 +103,10 @@ export function clearApiKey() {
 }
 
 export function exportSettingsPayload(settings) {
-  // 預設不匯出 API Key，避免誤分享敏感資訊
   return JSON.stringify(
     {
       format: 'lecture-live-subtitle-config',
-      version: 1,
+      version: 2,
       exportedAt: new Date().toISOString(),
       settings,
     },

@@ -1,8 +1,9 @@
 /**
- * Gemini Flash 智慧切段語音翻譯引擎（高穩定主力模式）
- * - 前端 VAD（RMS 音量門檻 + 靜音停頓偵測 + 句首前導緩衝）將語音切成自然短句
- * - 直傳輕量 16kHz WAV 至 Gemini Flash generateContent，一次回傳精準原文 + 專業譯文
- * - 可選配瀏覽器原生 Web Speech API 在講者發聲當下即時顯示 0 延遲草稿
+ * Gemini 原生音訊智慧切段引擎（中英重度夾雜 / 跨瀏覽器方案）
+ * - 自適應環境底噪（Adaptive Noise Floor VAD），自動適配筆電低音量或會議室冷氣底噪
+ * - 500ms 句首前導緩衝（防吃字頭）+ 6 秒軟切點 + 12 秒硬上限
+ * - 最多 2 路並行翻譯並依序號發佈，避免連續講話延遲越疊越長
+ * - 內建 API 模型自動容錯與可選瀏覽器 Web Speech 即時草稿
  */
 
 import { encodePcmChunksToWavBase64 } from '../audio/mic-capture.js';
@@ -16,38 +17,59 @@ export class GeminiChunkTranslator {
     sourceLang,
     targetLang,
     vadSilenceMs = 750,
+    micSensitivity = 'normal', // 'high' | 'normal' | 'low'
     useWebSpeechDraft = true,
     getContextBlock,
     onStatus,
     onInterim,
     onFinal,
     onError,
+    onLatency,
   }) {
     this.apiKey = apiKey;
     this.model = model || 'gemini-3.5-flash-lite';
     this.sourceLang = sourceLang;
     this.targetLang = targetLang;
     this.vadSilenceMs = vadSilenceMs;
+    this.micSensitivity = micSensitivity;
     this.useWebSpeechDraft = useWebSpeechDraft;
     this.getContextBlock = getContextBlock;
     this.onStatus = onStatus;
     this.onInterim = onInterim;
     this.onFinal = onFinal;
     this.onError = onError;
+    this.onLatency = onLatency;
 
     this.active = false;
-    this.preRollChunks = []; // 保留前 300ms（3 chunks）避免切掉句首音節
+    this.preRollChunks = []; // 保留前 500ms（5 chunks）避免吃掉句首音節
     this.speechChunks = [];
     this.isSpeaking = false;
     this.silenceMs = 0;
     this.speechDurationMs = 0;
-    this.rmsThreshold = 0.014;
-    this.maxSegmentMs = 7500; // 最多 7.5 秒強制切段，確保低延遲
+    this.softSegmentMs = 6000;
+    this.maxSegmentMs = 12000;
 
+    // 自適應底噪追蹤
+    this.noiseFloor = 0.004;
+
+    // 並行翻譯（最多 2 路）+ 嚴格按序輸出
     this.pendingQueue = [];
-    this.processing = false;
+    this.inFlight = 0;
+    this.maxConcurrent = 2;
+    this.nextSeq = 1;
+    this.nextEmitSeq = 1;
+    this.completedBuffer = new Map();
+
     this.recognition = null;
     this.latestDraftText = '';
+  }
+
+  _getDynamicThreshold() {
+    const multMap = { high: 1.8, normal: 2.3, low: 3.2 };
+    const floorMinMap = { high: 0.0045, normal: 0.007, low: 0.012 };
+    const mult = multMap[this.micSensitivity] || 2.3;
+    const minVal = floorMinMap[this.micSensitivity] || 0.007;
+    return Math.max(minVal, Math.min(0.04, this.noiseFloor * mult));
   }
 
   start() {
@@ -57,8 +79,14 @@ export class GeminiChunkTranslator {
     this.isSpeaking = false;
     this.silenceMs = 0;
     this.speechDurationMs = 0;
+    this.noiseFloor = 0.004;
+    this.pendingQueue = [];
+    this.inFlight = 0;
+    this.nextSeq = 1;
+    this.nextEmitSeq = 1;
+    this.completedBuffer.clear();
     this.latestDraftText = '';
-    this.onStatus?.('live', 'Gemini Flash 智慧切段收音中');
+    this.onStatus?.('live', 'Gemini 原生音訊收音中（自適應降噪）');
 
     if (this.useWebSpeechDraft) {
       this._startWebSpeechDraft();
@@ -91,17 +119,10 @@ export class GeminiChunkTranslator {
         }
       };
 
-      rec.onerror = () => {
-        // Web Speech 僅作為草稿輔助，失敗不影響 Gemini 主引擎
-      };
-
+      rec.onerror = () => {};
       rec.onend = () => {
         if (this.active && this.useWebSpeechDraft) {
-          try {
-            rec.start();
-          } catch {
-            // ignore restart race
-          }
+          try { rec.start(); } catch { /* ignore */ }
         }
       };
 
@@ -114,9 +135,10 @@ export class GeminiChunkTranslator {
 
   pushPcmChunk(int16Array, rms) {
     if (!this.active) return;
-    const chunkMs = 100; // 1600 samples @ 16kHz
+    const chunkMs = 100;
+    const threshold = this._getDynamicThreshold();
 
-    if (rms >= this.rmsThreshold) {
+    if (rms >= threshold) {
       if (!this.isSpeaking) {
         this.isSpeaking = true;
         this.speechChunks = [...this.preRollChunks];
@@ -134,12 +156,19 @@ export class GeminiChunkTranslator {
       this.speechDurationMs += chunkMs;
       this.silenceMs += chunkMs;
 
-      if (this.silenceMs >= this.vadSilenceMs) {
+      // 超過 6 秒後遇到短換氣（350ms）即於自然語意處切段，不硬切字
+      const effectiveSilenceLimit = this.speechDurationMs >= this.softSegmentMs
+        ? Math.min(350, this.vadSilenceMs)
+        : this.vadSilenceMs;
+
+      if (this.silenceMs >= effectiveSilenceLimit) {
         this._flushSpeechSegment();
       }
     } else {
+      // 靜音期間持續平滑更新環境底噪基準
+      this.noiseFloor = this.noiseFloor * 0.94 + rms * 0.06;
       this.preRollChunks.push(int16Array);
-      if (this.preRollChunks.length > 3) {
+      if (this.preRollChunks.length > 5) {
         this.preRollChunks.shift();
       }
     }
@@ -153,57 +182,72 @@ export class GeminiChunkTranslator {
     this.silenceMs = 0;
     this.speechDurationMs = 0;
 
-    // 過濾小於 450ms 的極短雜音（咳嗽、敲鍵盤）
-    if (chunks.length === 0 || duration < 450) return;
+    // 過濾純極短雜音（< 500ms）
+    if (chunks.length === 0 || duration < 500) return;
 
-    this.pendingQueue.push({ chunks, draftHint: this.latestDraftText });
+    const seq = this.nextSeq;
+    this.nextSeq += 1;
+    this.pendingQueue.push({ seq, chunks, draftHint: this.latestDraftText });
     this.latestDraftText = '';
-    this._drainQueue();
+    this._pumpQueue();
   }
 
-  async _drainQueue() {
-    if (this.processing || this.pendingQueue.length === 0) return;
-    this.processing = true;
-
-    while (this.pendingQueue.length > 0 && this.active) {
+  _pumpQueue() {
+    while (this.active && this.inFlight < this.maxConcurrent && this.pendingQueue.length > 0) {
       const item = this.pendingQueue.shift();
-      try {
-        this.onStatus?.('busy', 'Gemini 辨識與翻譯中…');
-        const result = await this._translateAudioSegment(item.chunks);
-        if (this.active && result && (result.sourceText || result.translatedText)) {
-          this.onFinal?.(result);
-        }
-        if (this.active) {
-          this.onStatus?.('live', 'Gemini Flash 智慧切段收音中');
-        }
-      } catch (err) {
-        console.error('Gemini Flash 翻譯片段錯誤:', err);
-        this.onError?.(err.message || '翻譯呼叫失敗');
-        if (this.active) {
-          this.onStatus?.('error', '翻譯發生錯誤，等待下一段語音');
-        }
+      this.inFlight += 1;
+      this.onStatus?.('busy', 'Gemini 原生音訊辨識與翻譯中…');
+
+      const startedAt = performance.now();
+      this._translateAudioSegment(item.chunks, item.draftHint)
+        .then((res) => {
+          this.onLatency?.(Math.round(performance.now() - startedAt));
+          this.completedBuffer.set(item.seq, res || null);
+        })
+        .catch((err) => {
+          console.error('Gemini 原生音訊翻譯錯誤:', err);
+          this.onError?.(err.message || '翻譯呼叫失敗');
+          this.completedBuffer.set(item.seq, null);
+        })
+        .finally(() => {
+          this.inFlight = Math.max(0, this.inFlight - 1);
+          this._flushOrderedResults();
+          if (this.active && this.inFlight === 0 && this.pendingQueue.length === 0) {
+            this.onStatus?.('live', 'Gemini 原生音訊收音中（自適應降噪）');
+          }
+          this._pumpQueue();
+        });
+    }
+  }
+
+  _flushOrderedResults() {
+    while (this.completedBuffer.has(this.nextEmitSeq)) {
+      const entry = this.completedBuffer.get(this.nextEmitSeq);
+      this.completedBuffer.delete(this.nextEmitSeq);
+      this.nextEmitSeq += 1;
+      if (this.active && entry && (entry.sourceText || entry.translatedText)) {
+        this.onFinal?.(entry);
       }
     }
-
-    this.processing = false;
   }
 
-  async _translateAudioSegment(chunks, allowRetry = true) {
+  async _translateAudioSegment(chunks, draftHint = '', allowRetry = true) {
     const wavBase64 = encodePcmChunksToWavBase64(chunks, 16000);
     const contextBlock = this.getContextBlock?.() || '';
     const srcHint = this.sourceLang === 'auto'
-      ? 'Auto-detect spoken language (may mix Mandarin Chinese and English technical terms).'
-      : `Primary speaker language: ${this.sourceLang} (may include English technical terms).`;
+      ? 'Auto-detect spoken language (frequently mixes Traditional Mandarin Chinese and English technical terms).'
+      : `Primary speaker language: ${this.sourceLang} (may mix English technical terms).`;
 
     const prompt = [
-      `Listen to the presenter's audio clip and produce accurate bilingual lecture subtitles.`,
+      `Listen carefully to the presenter's audio clip and generate accurate bilingual lecture subtitles.`,
       srcHint,
       `Target translation language: ${this.targetLang}.`,
       `Rules:`,
-      `- Transcribe accurately into "sourceText" (use Traditional Chinese if Mandarin is spoken).`,
-      `- Translate naturally and concisely into ${this.targetLang} in "translatedText".`,
-      `- Strictly apply technical terms from the Lecture Context and Glossary when spoken.`,
-      `- If the clip contains only silence, breathing, applause, or background noise, return empty strings for both fields.`,
+      `- Transcribe accurately into "sourceText" (use Traditional Chinese for Mandarin, fix homophones using context).`,
+      `- Remove filler sounds (嗯/啊/uh/um) and produce fluent, natural, concise ${this.targetLang} subtitles in "translatedText".`,
+      `- Strictly apply technical terms from the Lecture Context and Glossary.`,
+      `- If the audio contains ONLY silence, keyboard clicks, breathing, or background noise with no clear speech, return {"sourceText": "", "translatedText": ""}. Do NOT hallucinate text.`,
+      draftHint ? `\nBrowser live-draft hint (verify against audio): ${draftHint}` : '',
       contextBlock ? `\n--- LECTURE CONTEXT ---\n${contextBlock}` : '',
     ]
       .filter(Boolean)
@@ -228,7 +272,7 @@ export class GeminiChunkTranslator {
         },
       ],
       generationConfig: {
-        temperature: 0.15,
+        temperature: 0.1,
         responseMimeType: 'application/json',
         responseSchema: {
           type: 'OBJECT',
@@ -255,14 +299,13 @@ export class GeminiChunkTranslator {
       } catch {
         // ignore
       }
-      // 若模型已停用且 Google 回傳推薦新模型，自動切換並立即重試一次
       if (allowRetry && /no longer available|not found/i.test(msg)) {
         const match = msg.match(/use\s+models\/([a-zA-Z0-9._-]+)/i);
         const suggested = match?.[1] || (modelId !== 'gemini-3.5-flash-lite' ? 'gemini-3.5-flash-lite' : '');
         if (suggested && suggested !== modelId) {
           this.model = suggested;
           this.onStatus?.('busy', `已自動切換至新模型 ${suggested} 重試中…`);
-          return this._translateAudioSegment(chunks, false);
+          return this._translateAudioSegment(chunks, draftHint, false);
         }
       }
       throw new Error(`Gemini API 錯誤：${msg}`);
@@ -286,6 +329,7 @@ export class GeminiChunkTranslator {
   stop() {
     this.active = false;
     this.pendingQueue = [];
+    this.completedBuffer.clear();
     this.speechChunks = [];
     this.preRollChunks = [];
     if (this.recognition) {

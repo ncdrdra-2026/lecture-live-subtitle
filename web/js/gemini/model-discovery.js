@@ -1,5 +1,5 @@
 /**
- * 動態探索 Gemini API Key 可用的 Flash 與 Live 模型
+ * 動態探索 Gemini API Key 可用的 Flash 與 Live (bidiGenerateContent) 模型
  */
 
 export async function discoverGeminiModels(apiKey) {
@@ -31,7 +31,7 @@ export async function discoverGeminiModels(apiKey) {
     const id = (m.name || '').replace(/^models\//, '');
     const methods = Array.isArray(m.supportedGenerationMethods) ? m.supportedGenerationMethods : [];
 
-    if (methods.includes('bidiGenerateContent') || /live|native-audio/i.test(id)) {
+    if (methods.includes('bidiGenerateContent')) {
       liveModels.push(id);
     }
     if (methods.includes('generateContent') && /gemini/i.test(id) && !/embedding|imagen|veo|tts/i.test(id)) {
@@ -39,7 +39,6 @@ export async function discoverGeminiModels(apiKey) {
     }
   }
 
-  // 優先排序推薦模型
   const sortPriority = (list, patterns) => {
     return [...new Set(list)].sort((a, b) => {
       const score = (name) => {
@@ -63,9 +62,10 @@ export async function discoverGeminiModels(apiKey) {
       /flash/i,
     ]),
     liveModels: sortPriority(liveModels, [
+      /^gemini-3\.1-flash-live/i,
       /^gemini-4.*live/i,
       /^gemini-3.*live/i,
-      /native-audio.*12-2025/i,
+      /^gemini-2\.5-flash-native-audio-preview-12-2025$/i,
       /native-audio/i,
       /flash-live/i,
       /live/i,

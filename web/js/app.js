@@ -23,6 +23,7 @@ import { MicCapture, listAudioInputDevices } from './audio/mic-capture.js';
 import { discoverGeminiModels } from './gemini/model-discovery.js';
 import { GeminiLiveClient } from './gemini/live-client.js';
 import { GeminiChunkTranslator } from './gemini/chunk-translator.js';
+import { HybridSpeechTranslator } from './gemini/hybrid-translator.js';
 import { BroadcastSync } from './ui/broadcast-sync.js';
 import { SubtitleRenderer } from './ui/subtitle-renderer.js';
 import {
@@ -87,6 +88,7 @@ function applySettingsToUi() {
   $('apiKeyInput').value = state.apiKey;
   $('flashModelInput').value = s.flashModel;
   $('liveModelInput').value = s.liveModel;
+  $('micSensitivitySelect').value = s.micSensitivity || 'normal';
   $('vadSilenceRange').value = s.vadSilenceMs;
   $('vadSilenceVal').textContent = String(s.vadSilenceMs);
   $('useWebSpeechDraftCheckbox').checked = s.useWebSpeechDraft;
@@ -466,7 +468,22 @@ async function startLiveTranslation() {
 
   try {
     state.sessionStartTs = state.sessionStartTs || Date.now();
-    const mode = state.settings.engineMode;
+    let mode = state.settings.engineMode;
+
+    // 若使用者選了極速雙語但瀏覽器不支援 Web Speech API，自動切換原生音訊模式
+    if (mode === 'hybrid' && !HybridSpeechTranslator.isSupported()) {
+      mode = 'chunk';
+      state.settings.engineMode = 'chunk';
+      $('engineModeSelect').value = 'chunk';
+      showToast('此瀏覽器不支援極速語音辨識，已自動改用「原生音訊切段」模式。', 'info');
+    }
+
+    const updateLatency = (ms) => {
+      const el = $('latencyBadge');
+      if (!el) return;
+      el.textContent = `${(ms / 1000).toFixed(1)}s`;
+      el.classList.remove('hidden');
+    };
 
     if (mode === 'live') {
       const liveClient = new GeminiLiveClient({
@@ -474,14 +491,37 @@ async function startLiveTranslation() {
         model: state.settings.liveModel,
         sourceLang: state.settings.sourceLang,
         targetLang: state.settings.targetLang,
+        vadSilenceMs: state.settings.vadSilenceMs,
         getContextBlock: getActiveContextBlock,
         onStatus: (st, msg) => subtitleRenderer.setStatus(st, msg),
         onInterim: (data) => subtitleRenderer.showInterim(data),
         onFinal: (data) => recordFinalSubtitle(data),
         onError: (errMsg) => showToast(errMsg, 'error', 5500),
+        onModelResolved: (resolvedModel) => {
+          if (resolvedModel && resolvedModel !== state.settings.liveModel) {
+            state.settings.liveModel = resolvedModel;
+            $('liveModelInput').value = resolvedModel;
+            persistSettings();
+          }
+        },
       });
       await liveClient.start();
       state.engine = liveClient;
+    } else if (mode === 'hybrid') {
+      const hybridEngine = new HybridSpeechTranslator({
+        apiKey: state.apiKey,
+        model: state.settings.flashModel,
+        sourceLang: state.settings.sourceLang,
+        targetLang: state.settings.targetLang,
+        getContextBlock: getActiveContextBlock,
+        onStatus: (st, msg) => subtitleRenderer.setStatus(st, msg),
+        onInterim: (data) => subtitleRenderer.showInterim(data),
+        onFinal: (data) => recordFinalSubtitle(data),
+        onError: (errMsg) => showToast(errMsg, 'error', 5000),
+        onLatency: updateLatency,
+      });
+      hybridEngine.start();
+      state.engine = hybridEngine;
     } else {
       const chunkEngine = new GeminiChunkTranslator({
         apiKey: state.apiKey,
@@ -489,12 +529,14 @@ async function startLiveTranslation() {
         sourceLang: state.settings.sourceLang,
         targetLang: state.settings.targetLang,
         vadSilenceMs: state.settings.vadSilenceMs,
+        micSensitivity: state.settings.micSensitivity || 'normal',
         useWebSpeechDraft: state.settings.useWebSpeechDraft,
         getContextBlock: getActiveContextBlock,
         onStatus: (st, msg) => subtitleRenderer.setStatus(st, msg),
         onInterim: (data) => subtitleRenderer.showInterim(data),
         onFinal: (data) => recordFinalSubtitle(data),
         onError: (errMsg) => showToast(errMsg, 'error', 5000),
+        onLatency: updateLatency,
       });
       chunkEngine.start();
       state.engine = chunkEngine;
@@ -503,25 +545,37 @@ async function startLiveTranslation() {
     const mic = new MicCapture({
       deviceId: state.settings.micDeviceId,
       onLevel: (rms) => {
-        const pct = Math.min(100, Math.round(rms * 420));
+        const pct = Math.min(100, Math.round(rms * 520));
         $('vuBar').style.width = `${pct}%`;
       },
       onPcmChunk: (pcm, rms) => {
         if (!state.engine) return;
         if (state.settings.engineMode === 'live') {
           state.engine.sendPcmChunk(pcm);
-        } else {
+        } else if (state.settings.engineMode === 'chunk') {
           state.engine.pushPcmChunk(pcm, rms);
         }
       },
     });
-    await mic.start();
-    state.mic = mic;
+    try {
+      await mic.start();
+      state.mic = mic;
+    } catch (micErr) {
+      // hybrid 模式靠 Web Speech 獨立收音，若僅音量計初始化失敗不阻斷翻譯
+      if (mode !== 'hybrid') throw micErr;
+      console.warn('音量計麥克風初始化失敗（不影響極速雙語辨識）:', micErr);
+    }
+
     state.isRecording = true;
 
     btn.classList.add('btn-recording');
     $('toggleLiveLabel').textContent = '停止收音翻譯';
-    showToast('即時翻譯已開始，請直接對麥克風講課！', 'success');
+    const modeLabel = mode === 'live'
+      ? `Gemini Live (${state.settings.liveModel})`
+      : mode === 'hybrid'
+        ? '極速雙語（Google 語音 + Gemini）'
+        : 'Gemini 原生音訊切段';
+    showToast(`已啟動 ${modeLabel}，請開始講課！`, 'success');
   } catch (err) {
     console.error('啟動翻譯失敗:', err);
     await stopLiveTranslation(true);
@@ -547,6 +601,7 @@ async function stopLiveTranslation(silent = false) {
   $('toggleLiveLabel').textContent = '開始即時翻譯';
   $('vuBar').style.width = '0%';
   $('interimIndicator').classList.add('hidden');
+  $('latencyBadge')?.classList.add('hidden');
   subtitleRenderer.setStatus('idle', '待機中');
 
   if (!silent) {
@@ -772,16 +827,23 @@ function bindEvents() {
   $('prevSlideBtn').addEventListener('click', () => goToPage(state.currentPage - 1));
   $('nextSlideBtn').addEventListener('click', () => goToPage(state.currentPage + 1));
 
-  // 語言與引擎選擇
-  $('sourceLangSelect').addEventListener('change', (e) => {
+  // 語言與引擎選擇（錄音中切換會自動無縫套用）
+  const restartIfRecording = async () => {
+    if (!state.isRecording) return;
+    await stopLiveTranslation(true);
+    await startLiveTranslation();
+  };
+  $('sourceLangSelect').addEventListener('change', async (e) => {
     state.settings.sourceLang = e.target.value;
     persistSettings();
+    await restartIfRecording();
   });
-  $('targetLangSelect').addEventListener('change', (e) => {
+  $('targetLangSelect').addEventListener('change', async (e) => {
     state.settings.targetLang = e.target.value;
     persistSettings();
+    await restartIfRecording();
   });
-  $('swapLangBtn').addEventListener('click', () => {
+  $('swapLangBtn').addEventListener('click', async () => {
     const src = state.settings.sourceLang;
     const tgt = state.settings.targetLang;
     const toTargetMap = {
@@ -800,14 +862,12 @@ function bindEvents() {
     state.settings.targetLang = toTargetMap[src] || 'English';
     applySettingsToUi();
     persistSettings();
+    await restartIfRecording();
   });
   $('engineModeSelect').addEventListener('change', async (e) => {
     state.settings.engineMode = e.target.value;
     persistSettings();
-    if (state.isRecording) {
-      await stopLiveTranslation(true);
-      await startLiveTranslation();
-    }
+    await restartIfRecording();
   });
 
   // 麥克風翻譯開關
@@ -969,14 +1029,15 @@ function bindEvents() {
     saveApiKey(state.apiKey);
 
     state.settings.flashModel = $('flashModelInput').value.trim() || 'gemini-3.5-flash-lite';
-    state.settings.liveModel = $('liveModelInput').value.trim() || 'gemini-2.5-flash-native-audio-preview-12-2025';
+    state.settings.liveModel = $('liveModelInput').value.trim() || 'gemini-3.1-flash-live-preview';
     state.settings.micDeviceId = $('micDeviceSelect').value;
-    state.settings.vadSilenceMs = Number($('vadSilenceRange').value) || 750;
+    state.settings.micSensitivity = $('micSensitivitySelect').value || 'normal';
+    state.settings.vadSilenceMs = Number($('vadSilenceRange').value) || 650;
     state.settings.useWebSpeechDraft = $('useWebSpeechDraftCheckbox').checked;
     state.settings.autoInjectContext = $('autoInjectContextCheckbox').checked;
     persistSettings();
 
-    // 若引擎正在運作中，即時套用新模型與 API Key（免手動停開）
+    // 若引擎正在運作中，即時套用新模型與參數
     if (state.engine) {
       state.engine.apiKey = state.apiKey;
       state.engine.model = state.settings.engineMode === 'live'
@@ -985,10 +1046,14 @@ function bindEvents() {
       if (typeof state.engine.vadSilenceMs === 'number') {
         state.engine.vadSilenceMs = state.settings.vadSilenceMs;
       }
+      if ('micSensitivity' in state.engine) {
+        state.engine.micSensitivity = state.settings.micSensitivity;
+      }
     }
 
     closeSettingsModal();
-    showToast(`設定已儲存！目前使用模型：${state.settings.flashModel}`, 'success');
+    const activeModel = state.settings.engineMode === 'live' ? state.settings.liveModel : state.settings.flashModel;
+    showToast(`設定已儲存！目前使用模型：${activeModel}`, 'success');
   });
 
   $('wipeApiKeyBtn').addEventListener('click', () => {

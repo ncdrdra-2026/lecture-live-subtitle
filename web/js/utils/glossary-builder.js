@@ -47,17 +47,18 @@ export function buildTranslationContext({
 
 export function buildLiveSystemInstruction({ sourceLang, targetLang, contextBlock }) {
   const srcHint = sourceLang === 'auto'
-    ? 'Automatically detect the speaker language (may include code-switching, e.g., Mandarin Chinese mixed with English technical terms).'
-    : `The speaker primarily speaks ${sourceLang} (may include code-switching with English technical terms).`;
+    ? 'Automatically detect the speaker language (frequently mixes Traditional Mandarin Chinese and English technical terms).'
+    : `The speaker primarily speaks ${sourceLang} (may include English technical terms).`;
 
   return [
-    `You are a professional real-time lecture interpreter generating live subtitles.`,
+    `You are a simultaneous conference interpreter generating live lecture subtitles.`,
     srcHint,
-    `Translate everything the speaker says into natural, concise, publication-grade ${targetLang} subtitles.`,
+    `Immediately translate everything the speaker says into natural, concise, fluent ${targetLang}.`,
     `STRICT RULES:`,
-    `1. Output ONLY the translated ${targetLang} subtitle text. Never reply to the speaker, never answer questions, never add commentary, timestamps, or markdown.`,
-    `2. Preserve technical terms, acronyms, and proper nouns accurately based on the provided slide context and glossary.`,
-    `3. If the audio is silent, background noise, or unintelligible, output nothing.`,
+    `1. ONLY output the ${targetLang} translation of what the speaker just said. NEVER reply to the speaker, NEVER greet, NEVER answer questions, NEVER explain, NEVER add markdown or brackets.`,
+    `2. Remove spoken fillers (嗯, 啊, 那個, uh, um) so the subtitles read cleanly.`,
+    `3. Strictly preserve and apply technical terms, acronyms, and proper nouns from the slide context and glossary below.`,
+    `4. If you receive a [SLIDE CONTEXT UPDATE] message, silently absorb the new vocabulary and output NOTHING.`,
     contextBlock ? `\n--- LECTURE CONTEXT ---\n${contextBlock}` : '',
   ]
     .filter(Boolean)
