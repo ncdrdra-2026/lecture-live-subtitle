@@ -22,9 +22,9 @@
           <span class="brand-title">Lecture Live Subtitle</span>
         </div>
 
-        <label class="btn btn-secondary btn-sm file-trigger" title="上傳 PDF、圖片集，或拖入 PPTX 抽取專有名詞">
+        <label class="btn btn-secondary btn-sm file-trigger" title="上傳 PDF、PPTX 或圖片簡報">
           <span>＋ 上傳簡報</span>
-          <input id="slideFileInput" type="file" accept=".pdf,.pptx,image/png,image/jpeg,image/webp" multiple hidden />
+          <input id="slideFileInput" class="sr-only-input" type="file" accept=".pdf,.pptx,.ppt,image/png,image/jpeg,image/webp,image/*" multiple />
         </label>
 
         <div id="deckBadge" class="deck-badge hidden" title="目前載入簡報">
@@ -105,9 +105,9 @@
                 亦可拖入 <strong>PPTX</strong> 自動抽取每頁文字與講者備忘錄作為 AI 翻譯專有名詞語境。
               </p>
               <div class="dropzone-actions">
-                <label class="btn btn-primary">
+                <label class="btn btn-primary file-trigger">
                   選擇簡報檔案
-                  <input id="dropzoneFileInput" type="file" accept=".pdf,.pptx,image/png,image/jpeg,image/webp" multiple hidden />
+                  <input id="dropzoneFileInput" class="sr-only-input" type="file" accept=".pdf,.pptx,.ppt,image/png,image/jpeg,image/webp,image/*" multiple />
                 </label>
                 <button id="loadDemoDeckBtn" class="btn btn-secondary">
                   載入互動範例簡報
@@ -122,11 +122,12 @@
             </div>
           </div>
 
-          <!-- 簡報渲染畫布 / 圖片 -->
+          <!-- 簡報渲染畫布 / 圖片 / PPTX 卡片 -->
           <div id="slideViewport" class="slide-viewport hidden">
             <canvas id="pdfCanvas" class="slide-canvas hidden"></canvas>
             <img id="imageSlide" class="slide-image hidden" alt="簡報畫面" />
             <div id="demoSlideCard" class="demo-slide-card hidden"></div>
+            <div id="pptxSlideCard" class="pptx-slide-card hidden"></div>
 
             <!-- 左右翻頁覆蓋按鈕 -->
             <button id="prevSlideBtn" class="nav-arrow nav-prev" title="上一頁 (←)" aria-label="上一頁">‹</button>
@@ -234,7 +235,7 @@
             <button id="exportGlossaryBtn" class="btn btn-secondary btn-sm">匯出目前術語 JSON</button>
             <label class="btn btn-ghost btn-sm file-trigger" title="只上傳 PPTX 抽取講者備忘錄與文字作為語境">
               ＋ 附加 PPTX 語境
-              <input id="pptxContextInput" type="file" accept=".pptx" hidden />
+              <input id="pptxContextInput" class="sr-only-input" type="file" accept=".pptx" />
             </label>
           </div>
         </div>

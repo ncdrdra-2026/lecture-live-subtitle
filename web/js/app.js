@@ -13,7 +13,7 @@ import {
 } from './config.js';
 import { PdfSlideDeck } from './slides/pdf-loader.js';
 import { ImageSlideDeck, DemoSlideDeck } from './slides/image-loader.js';
-import { parsePptxContext, extractCandidateTerms } from './slides/pptx-context.js';
+import { PptxSlideDeck, parsePptxContext, extractCandidateTerms } from './slides/pptx-context.js';
 import {
   buildTranslationContext,
   mergeGlossaryTerms,
@@ -110,22 +110,48 @@ async function handleFilesUpload(fileList) {
 
   const pdfFile = files.find((f) => /\.pdf$/i.test(f.name) || f.type === 'application/pdf');
   const pptxFile = files.find((f) => /\.pptx$/i.test(f.name));
-  const imageFiles = files.filter((f) => f.type.startsWith('image/') || /\.(png|jpe?g|webp)$/i.test(f.name));
+  const legacyPptFile = files.find((f) => /\.ppt$/i.test(f.name));
+  const imageFiles = files.filter((f) => f.type.startsWith('image/') || /\.(png|jpe?g|webp|gif)$/i.test(f.name));
 
   try {
+    if (legacyPptFile && !pdfFile && !pptxFile) {
+      showToast('偵測到舊版 .ppt 格式（PowerPoint 97-2003），請先在 PowerPoint 另存為 .pptx 或 .pdf 後再上傳！', 'error', 6500);
+      return;
+    }
+
+    // 保留舊 PPTX 的備忘錄，若接著補傳 PDF 可自動繼承
+    const prevNotes = state.deck?.type === 'pptx' ? [...state.deck.pageNotes] : null;
+
     if (pdfFile) {
       showToast(`正在載入 PDF：${pdfFile.name}…`, 'info');
-      const deck = await PdfSlideDeck.fromFile(pdfFile);
+      const deck = await PdfSlideDeck.fromFile(pdfFile, {
+        onTextReady: (loadedDeck) => {
+          if (state.deck !== loadedDeck) return;
+          const terms = extractCandidateTerms(loadedDeck.pageTexts.join('\n'));
+          if (terms.length > 0) {
+            state.settings.glossaryText = mergeGlossaryTerms(state.settings.glossaryText, terms.slice(0, 24));
+            $('glossaryInput').value = state.settings.glossaryText;
+            persistSettings();
+          }
+          updateCurrentSlideContextBox();
+          buildThumbnails();
+        },
+      });
+      if (prevNotes) {
+        prevNotes.forEach((n, idx) => {
+          if (idx < deck.pageCount && n) deck.pageNotes[idx] = n;
+        });
+      }
       mountDeck(deck);
 
-      // 自動從 PDF 抽取候選專有名詞
-      const terms = extractCandidateTerms(deck.pageTexts.join('\n'));
-      if (terms.length > 0) {
-        state.settings.glossaryText = mergeGlossaryTerms(state.settings.glossaryText, terms.slice(0, 20));
+      // 立即抽取第 1 頁候選詞
+      const firstTerms = extractCandidateTerms(deck.pageTexts[0] || '');
+      if (firstTerms.length > 0) {
+        state.settings.glossaryText = mergeGlossaryTerms(state.settings.glossaryText, firstTerms.slice(0, 15));
         $('glossaryInput').value = state.settings.glossaryText;
         persistSettings();
       }
-      showToast(`已載入 ${deck.pageCount} 頁 PDF 並抽取翻譯語境！`, 'success');
+      showToast(`已載入 ${deck.pageCount} 頁 PDF，開始放映並同步語境！`, 'success');
     } else if (imageFiles.length > 0) {
       const deck = ImageSlideDeck.fromFiles(imageFiles);
       mountDeck(deck);
@@ -133,23 +159,36 @@ async function handleFilesUpload(fileList) {
     }
 
     if (pptxFile) {
-      await loadPptxContextFile(pptxFile);
+      if (pdfFile || imageFiles.length > 0) {
+        // 同時有視覺簡報與 PPTX：將 PPTX 作為講者備忘錄與語境附加
+        await loadPptxContextFile(pptxFile);
+      } else {
+        // 直接上傳 PPTX：建立完整可翻頁的 PptxSlideDeck 在舞台直接放映
+        showToast(`正在解析 PPTX 簡報：${pptxFile.name}…`, 'info');
+        const deck = await PptxSlideDeck.fromFile(pptxFile);
+        mountDeck(deck);
+        if (deck.candidateTerms.length > 0) {
+          state.settings.glossaryText = mergeGlossaryTerms(state.settings.glossaryText, deck.candidateTerms);
+          $('glossaryInput').value = state.settings.glossaryText;
+          persistSettings();
+        }
+        showToast(`已載入 ${deck.pageCount} 頁 PPTX 簡報與 ${deck.candidateTerms.length} 個術語！（如需 100% 原始排版可另存 PDF 拖入）`, 'success', 5500);
+      }
     }
 
     if (!pdfFile && !pptxFile && imageFiles.length === 0) {
-      showToast('不支援的檔案格式，請上傳 PDF、PNG/JPG 圖片或 PPTX 檔案。', 'error');
+      showToast('不支援的檔案格式，請上傳 PDF、PPTX 或 PNG/JPG 圖片簡報。', 'error');
     }
   } catch (err) {
     console.error('載入簡報失敗:', err);
-    showToast(`載入失敗：${err.message}`, 'error', 5000);
+    showToast(`載入失敗：${err.message}`, 'error', 6000);
   }
 }
 
 async function loadPptxContextFile(pptxFile) {
   showToast(`正在解析 PPTX 文字與講者備忘錄：${pptxFile.name}…`, 'info');
-  const parsed = await parsePptxContext(pptxFile);
+  const parsed = await parsePptxContext(pptxFile, { includeImages: false });
 
-  // 若已有載入頁數相同的簡報，直接把每頁備忘錄掛上去
   if (state.deck) {
     parsed.slides.forEach((s, idx) => {
       if (idx < state.deck.pageCount) {
@@ -159,11 +198,8 @@ async function loadPptxContextFile(pptxFile) {
     });
     updateCurrentSlideContextBox();
   } else {
-    // 僅拖入 PPTX：自動切到語境頁並填入第一頁文字作為預覽
-    $('currentSlideContext').value = parsed.slides
-      .map((s) => `[P.${s.page}] ${s.text}${s.note ? `\n(備忘錄) ${s.note}` : ''}`)
-      .join('\n\n')
-      .slice(0, 3000);
+    const deck = new PptxSlideDeck(await parsePptxContext(pptxFile, { includeImages: true }));
+    mountDeck(deck);
   }
 
   if (parsed.candidateTerms.length > 0) {
@@ -174,9 +210,9 @@ async function loadPptxContextFile(pptxFile) {
 
   switchDrawerTab('context');
   showToast(
-    `已從 ${pptxFile.name} 抽取 ${parsed.pageCount} 頁內容與 ${parsed.candidateTerms.length} 個術語！若要放映畫面，建議將 PPTX 另存 PDF 後拖入。`,
+    `已附加 ${pptxFile.name} 的 ${parsed.pageCount} 頁講者備忘錄與 ${parsed.candidateTerms.length} 個術語！`,
     'success',
-    5500
+    4500
   );
 }
 
@@ -227,14 +263,19 @@ async function renderCurrentSlide() {
   const canvas = $('pdfCanvas');
   const img = $('imageSlide');
   const demoCard = $('demoSlideCard');
+  const pptxCard = $('pptxSlideCard');
   canvas.classList.add('hidden');
   img.classList.add('hidden');
   demoCard.classList.add('hidden');
+  pptxCard.classList.add('hidden');
 
   if (state.deck.type === 'pdf') {
     canvas.classList.remove('hidden');
     const rect = $('slideViewport').getBoundingClientRect();
     await state.deck.renderPageToCanvas(idx, canvas, rect.width, rect.height);
+    if (!state.deck.pageTexts[idx]) {
+      await state.deck.extractPageText(idx);
+    }
   } else if (state.deck.type === 'images') {
     img.classList.remove('hidden');
     img.src = state.deck.getImageUrl(idx);
@@ -256,6 +297,61 @@ async function renderCurrentSlide() {
       ul.appendChild(li);
     }
     demoCard.append(tag, h, ul);
+  } else if (state.deck.type === 'pptx') {
+    pptxCard.classList.remove('hidden');
+    const slide = state.deck.getSlideData(idx);
+    pptxCard.innerHTML = '';
+
+    const header = document.createElement('div');
+    header.className = 'pptx-slide-header';
+    const titleEl = document.createElement('h2');
+    titleEl.className = 'pptx-slide-title';
+    titleEl.textContent = slide.title || `第 ${idx + 1} 頁`;
+    const badge = document.createElement('span');
+    badge.className = 'pptx-slide-badge';
+    badge.textContent = `PPTX · SLIDE ${idx + 1}`;
+    header.append(titleEl, badge);
+    pptxCard.appendChild(header);
+
+    const hasText = slide.bodyLines && slide.bodyLines.length > 0;
+    const hasImages = slide.images && slide.images.length > 0;
+
+    const body = document.createElement('div');
+    body.className = `pptx-slide-body${hasText && hasImages ? ' has-both' : ''}${!hasText && hasImages ? ' image-only' : ''}`;
+
+    if (hasText) {
+      const textCol = document.createElement('div');
+      textCol.className = 'pptx-text-col';
+      for (const line of slide.bodyLines) {
+        const div = document.createElement('div');
+        div.className = 'pptx-text-line';
+        div.textContent = line;
+        textCol.appendChild(div);
+      }
+      body.appendChild(textCol);
+    }
+
+    if (hasImages) {
+      const mediaCol = document.createElement('div');
+      mediaCol.className = 'pptx-media-col';
+      for (const src of slide.images.slice(0, 4)) {
+        const pic = document.createElement('img');
+        pic.className = 'pptx-media-img';
+        pic.src = src;
+        pic.alt = `第 ${idx + 1} 頁圖片`;
+        mediaCol.appendChild(pic);
+      }
+      body.appendChild(mediaCol);
+    }
+
+    if (!hasText && !hasImages) {
+      const empty = document.createElement('div');
+      empty.className = 'empty-pane-hint';
+      empty.textContent = '此投影片頁僅包含標題或矢量圖形（如需完整版面可另存 PDF 拖入）。';
+      body.appendChild(empty);
+    }
+
+    pptxCard.appendChild(body);
   }
 
   // 更新縮圖高亮
@@ -303,6 +399,8 @@ function buildThumbnails() {
       state.deck.generateThumbnail(i).then((url) => {
         preview.src = url;
       }).catch(() => {});
+    } else if (state.deck.type === 'pptx' && state.deck.getPreviewImage(i)) {
+      preview.src = state.deck.getPreviewImage(i);
     } else {
       preview.classList.add('hidden');
     }
